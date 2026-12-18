@@ -1,5 +1,5 @@
 /*
- * recon.asi - adds /recon [seconds] to SA-MP 0.3.7 R1.
+ * recon.asi - adds /recon [seconds] [password] to SA-MP 0.3.7 R1.
  * Disconnects and rejoins the current server without closing the game.
  * No CRT, no SAMPFUNCS/CLEO dependency. Does nothing on other samp.dll versions.
  */
@@ -27,7 +27,9 @@ typedef void (__thiscall *AddEntry_t)(void *self, int type, const char *text,
 typedef void (__thiscall *RestartGame_t)(void *self);
 typedef void (__thiscall *RakDisconnect_t)(void *self, unsigned int blockMs, unsigned char channel);
 
-static BYTE *g_samp;                 /* samp.dll base */
+typedef void (__thiscall *RakSetPassword_t)(void *self, const char *password);
+
+static BYTE *g_samp;                /* samp.dll base */
 static volatile LONG g_rejoinAt;     /* tick at which to rejoin, 0 = idle */
 
 static void *NetGame(void) { return *(void **)(g_samp + OFF_NETGAME); }
@@ -44,22 +46,41 @@ static void __cdecl CmdRecon(const char *params)
 {
     void *ng = NetGame();
     DWORD delay = DEFAULT_DELAY_MS, at;
-    char msg[64];
+    char msg[96];
+    char pass[128];
+    int passLen = 0, newPass = 0;
 
     if (!ng)
         return;
 
     if (params) {
+        const char *q;
         DWORD n = 0;
         int digits = 0;
         while (*params == ' ') params++;
-        while (*params >= '0' && *params <= '9' && digits < 4) {
-            n = n * 10 + (DWORD)(*params++ - '0');
+
+        /* A leading all-digit word is the delay; anything else is the password. */
+        q = params;
+        while (*q >= '0' && *q <= '9' && digits < 5) {
+            n = n * 10 + (DWORD)(*q++ - '0');
             digits++;
         }
-        if (digits) {
+        if (digits && digits < 5 && (*q == ' ' || *q == '\0')) {
             if (n > MAX_DELAY_SEC) n = MAX_DELAY_SEC;
             delay = n * 1000;
+            params = q;
+            while (*params == ' ') params++;
+        }
+
+        /* The rest of the line is the new server password, "-" clears it. */
+        while (*params && passLen < (int)sizeof(pass) - 1)
+            pass[passLen++] = *params++;
+        while (passLen && pass[passLen - 1] == ' ') passLen--;
+        pass[passLen] = '\0';
+        if (passLen) {
+            newPass = 1;
+            if (passLen == 1 && pass[0] == '-')
+                pass[0] = '\0';
         }
     }
 
@@ -70,11 +91,14 @@ static void __cdecl CmdRecon(const char *params)
         if (rak) {
             void **vtbl = *(void ***)rak;
             ((RakDisconnect_t)vtbl[2])(rak, 500, 0);
+            if (newPass)    /* RakNet keeps its own copy and sends it on connect */
+                ((RakSetPassword_t)vtbl[4])(rak, pass);
         }
     }
 
-    wsprintfA(msg, "Reconnecting in %u second%s...", (unsigned)(delay / 1000),
-              delay == 1000 ? "" : "s");
+    wsprintfA(msg, "Reconnecting in %u second%s%s...", (unsigned)(delay / 1000),
+              delay == 1000 ? "" : "s",
+              !newPass ? "" : pass[0] ? " with the new password" : " without a password");
     Chat(msg);
 
     at = GetTickCount() + delay;
